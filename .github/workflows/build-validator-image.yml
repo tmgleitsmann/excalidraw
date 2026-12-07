@@ -1,0 +1,402 @@
+name: Build validator image (nonproduction)
+"on": workflow_dispatch
+permissions: {}
+
+jobs:
+  build:
+    if: ${{ github.repository_id == '1487433005' && github.repository == 'tmgleitsmann/excalidraw' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && github.ref_protected && github.actor_id == vars.VALIDATION_ACTOR_ID && github.sha == vars.VALIDATION_CONTROL_SHA && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash --noprofile --norc -euo pipefail {0}
+    steps:
+      - name: Verify control and stage only reviewed public inputs
+        env:
+          CONTROL: ${{ vars.VALIDATION_CONTROL_SHA }}
+          ACTOR: ${{ vars.VALIDATION_ACTOR_ID }}
+          # Set to an approved, available one-day artifact allowance (bytes).
+          ARTIFACT_CAP: ${{ vars.VALIDATION_ARTIFACT_MAX_BYTES }}
+        run: |
+          [[ "$GITHUB_REPOSITORY" == tmgleitsmann/excalidraw && "$GITHUB_REPOSITORY_ID" == 1487433005 ]]
+          [[ "$GITHUB_REF" == refs/heads/master && "$GITHUB_REF_PROTECTED" == true && "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+          [[ "$ACTOR" =~ ^[1-9][0-9]*$ && "$GITHUB_ACTOR_ID" == "$ACTOR" && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$CONTROL" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" == "$CONTROL" && "$GITHUB_WORKFLOW_SHA" == "$CONTROL" ]]
+          [[ "$GITHUB_WORKFLOW_REF" == "$GITHUB_REPOSITORY/.github/workflows/build-validator-image.yml@refs/heads/master" ]]
+          [[ "$RUNNER_ENVIRONMENT/$RUNNER_OS/$RUNNER_ARCH" == github-hosted/Linux/X64 && "$(id -u)" != 0 ]]
+          [[ "$ARTIFACT_CAP" =~ ^[1-9][0-9]{0,9}$ && "$ARTIFACT_CAP" -le 2147483648 ]]
+          umask 077
+          d=$(mktemp -d "$RUNNER_TEMP/validator.XXXXXXXX"); printf 'BUILD_DIR=%s\n' "$d" >> "$GITHUB_ENV"
+          cd "$d"; mkdir home run tmp recipe manifests result
+          cat > disk.sh <<'SH'
+          need_disk() {
+            local free; free=$(df -B1 --output=avail . | awk 'NR==2 {print $1}')
+            [[ "$free" =~ ^[0-9]+$ && "$free" -ge "$1" ]] || {
+              printf 'Insufficient scratch space for %s: %s available bytes; need %s. No runner tools will be deleted.\n' "$2" "$free" "$1" >&2
+              return 1
+            }
+          }
+          SH
+          source ./disk.sh; need_disk $((10*1024**3)) "base, dependency mirror, rootless store and OCI export"
+          printf '%s\n' "$ARTIFACT_CAP" > cap
+          printf '{"auths":{}}\n' > auth.json
+          git_clean() {
+            env -i HOME="$d/home" PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https \
+              /usr/bin/git -c core.hooksPath=/dev/null -c http.followRedirects=false "$@"
+          }
+          git_clean init -q --bare --template= control.git
+          git_clean --git-dir=control.git fetch -q --depth=1 --no-tags https://github.com/tmgleitsmann/excalidraw.git refs/heads/master
+          [[ "$(git_clean --git-dir=control.git rev-parse 'FETCH_HEAD^{commit}')" == "$CONTROL" ]]
+          for file in Containerfile build-image.py isolation.mjs stages.mjs stages.sh; do
+            git_clean --git-dir=control.git cat-file blob "$CONTROL:.github/validation/$file" > "recipe/$file"
+          done
+          for file in package.json pnpm-workspace.yaml pnpm-lock.yaml; do
+            git_clean --git-dir=control.git cat-file blob "$CONTROL:$file" > "manifests/$file"
+          done
+          sha256sum --check --strict <<'PINS'
+          f650ac8791100cd553d0340c00d413d76f158efc7121f5e065e0a18a9c64a305  recipe/Containerfile
+          769bce400bc2e1d4ee7e2d530932f108a024af19a754fb5abef7b2afdc721f3b  recipe/build-image.py
+          e9f5469c9cc07c5488e1e57910207d7471ef81552dd8399f2de926ea8b1924a0  recipe/isolation.mjs
+          7a0e84d5ad11a9fca511b2372010f615a488c1c003e999d4bb18ca77440c82da  recipe/stages.mjs
+          6ea075b3a037844ee918d19532d43a5703c049824a939124d1a3e100f2fb2128  recipe/stages.sh
+          02549a451ee7b70eb9f7fd94ac00de2b7aa854463a1d13cfcf34be2e97cbe465  manifests/package.json
+          0432c2851d925d59ede34984ea475c51b47ca4b4ac67af94bd01d0ec0d00d4b4  manifests/pnpm-workspace.yaml
+          b434726a7c6a0ab844c5d81a4e9e76d545259c9ad95378eb69c2a57759ebeb2a  manifests/pnpm-lock.yaml
+          PINS
+          rm -r -- control.git
+
+      - name: Acquire the pinned base and allowlisted npm bytes anonymously
+        run: |
+          cd "$BUILD_DIR"
+          base=01b8b70140312dbece7b4b0a802eee55558165fbc2086ca3fd4dce66a5401c38
+          config=3b9a1f80c82ad01905cb681abf7ca31f43e38d0f0fd7d698af00f380d38e6185
+          env -i HOME="$PWD/home" PATH=/usr/bin:/bin /usr/bin/skopeo --override-os linux --override-arch amd64 copy \
+            --src-authfile "$PWD/auth.json" --preserve-digests "docker://docker.io/library/node@sha256:$base" "dir:$PWD/base"
+          printf '%s  %s\n' "$base" base/manifest.json "$config" "base/$config" | sha256sum --check --strict
+          # This helper is embedded to keep the build interface reviewable. The
+          # Containerfile independently pins its exact bytes before execution.
+          cat > snapshot.mjs <<'JS'
+          // Trusted provisioning only. No candidate file or host npm configuration is used.
+          import assert from "node:assert/strict";
+          import { spawn } from "node:child_process";
+          import { createHash } from "node:crypto";
+          import { createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
+            rmSync, statfsSync, writeFileSync } from "node:fs";
+          import { createServer } from "node:http";
+          import { get } from "node:https";
+          import { networkInterfaces, tmpdir } from "node:os";
+          import { dirname, join, resolve } from "node:path";
+          import { pathToFileURL } from "node:url";
+
+          const mib = 1024 ** 2;
+          const full = "application/json";
+          const abbreviated = "application/vnd.npm.install-v1+json";
+          const registryKey = "https%3A+registry.npmjs.org";
+          const hash = (data, alg = "sha256") => createHash(alg).update(data).digest("hex");
+          const encode = (obj) => Buffer.from(JSON.stringify(obj));
+          const pin = "94833387e35d503e8ad1010417cdeb82c120e7e69bafdf0a9db0690515beae7159274571e692b96abc2a085d3566fec54381afd978f65f64a85362dfd7e108f7";
+
+          export function locked(lock, count = 1291) {
+            const section = lock.split("\npackages:\n")[1].split("\nsnapshots:\n")[0];
+            const rows = [...section.matchAll(/^  ('?)([^'\n]+)\1:\n    resolution: \{integrity: sha512-([A-Za-z0-9+/=]+)\}$/gm)];
+            assert.equal(rows.length, count);
+            assert.equal(rows.length, [...section.matchAll(/^  \S/gm)].length);
+            const packages = new Map();
+            for (const [, , key, integrity] of rows) {
+              const at = key.lastIndexOf("@"), name = key.slice(0, at), version = key.slice(at + 1);
+              assert.match(name, /^(?:@[a-z0-9][a-z0-9_.-]*\/)?[a-z0-9_][a-z0-9_.-]*$/);
+              assert.match(version, /^[0-9][A-Za-z0-9.+-]*$/);
+              const digest = Buffer.from(integrity, "base64"); assert.equal(digest.length, 64);
+              assert.equal(digest.toString("base64"), integrity);
+              if (!packages.has(name)) packages.set(name, new Map());
+              assert(!packages.get(name).has(version));
+              packages.get(name).set(version, { integrity: `sha512-${integrity}`, digest: digest.toString("hex"),
+                path: `/${name}/-/${name.split("/").at(-1)}-${version}.tgz` });
+            }
+            return packages;
+          }
+
+          // Direct TLS to a single origin. This client never follows redirects or uses
+          // proxy/auth settings. The job also limits total wire bytes and retained data.
+          let wire = 0;
+          export async function download(path, accept, limit, attestation = false) {
+            const signal = AbortSignal.timeout(120000);
+            const response = await new Promise((res, rej) =>
+              get({ hostname: "registry.npmjs.org", path, headers: { Accept: accept }, signal }, res).on("error", rej));
+            try {
+              const status = response.statusCode;
+              assert(status === 200 || (attestation && status === 404), `Registry returned ${status} for ${path}`);
+              assert(!response.headers["content-encoding"] || response.headers["content-encoding"] === "identity");
+              if (accept !== "application/octet-stream" && status === 200) {
+                const type = (response.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
+                assert(type === full || type === accept, `Unexpected representation for ${path}`);
+              }
+              let size = 0; const chunks = [];
+              for await (const chunk of response) {
+                wire += chunk.length; size += chunk.length;
+                assert(size <= limit && wire <= 12 * 1024 ** 3, "Registry byte limit exceeded");
+                chunks.push(chunk);
+              }
+              assert(response.complete && size > 0);
+              return { status, body: Buffer.concat(chunks) };
+            } finally { response.destroy(); }
+          }
+
+          // Preserve publication time, revision and publisher-trust evidence for *every*
+          // historical version, not only locked versions. Don't ship authors, emails,
+          // README, package scripts, repository URLs or the pnpm verification decision.
+          export function project(name, selected, raw, isFull) {
+            const source = JSON.parse(raw); assert.equal(source.name, name);
+            assert(source.versions && typeof source.versions === "object");
+            if (isFull) assert(source.time && typeof source.time === "object");
+            const versions = Object.create(null);
+            for (const [v, m] of Object.entries(source.versions)) {
+              const d = m.dist || {}, user = m._npmUser || {}, dist = {};
+              for (const k of ["tarball", "integrity", "shasum", "revision", "revisions"])
+                if (Object.hasOwn(d, k)) dist[k] = d[k];
+              if (d.attestations?.provenance != null) dist.attestations = { provenance: d.attestations.provenance };
+              const signals = {};
+              for (const k of ["approver", "trustedPublisher"]) if (user[k]) signals[k] = {};
+              versions[v] = { name, version: v, dist, _npmUser: signals };
+            }
+            for (const [v, p] of selected) {
+              const d = versions[v]?.dist;
+              assert(d && typeof d.tarball === "string", `Missing selected version ${name}@${v}`);
+              const u = new URL(d.tarball);
+              assert(["http:", "https:"].includes(u.protocol) && u.host === "registry.npmjs.org" &&
+                !u.username && !u.password && !u.search && !u.hash && decodeURIComponent(u.pathname) === p.path);
+              if (d.integrity != null) assert.equal(d.integrity, p.integrity);
+              else assert.match(d.shasum, /^[0-9a-f]{40}$/);
+              if (isFull) assert(Number.isFinite(Date.parse(source.time[v])), `Missing publish date for ${name}@${v}`);
+            }
+            return { name, versions, "dist-tags": source["dist-tags"], time: source.time, modified: source.modified };
+          }
+
+          let retained = 0;
+          function save(root, key, bytes) {
+            retained += bytes.length;
+            assert(retained < 2 * 1024 ** 3 && statfsSync(root).bavail * statfsSync(root).bsize >= 6 * 1024 ** 3,
+              "Insufficient snapshot allowance");
+            writeFileSync(join(root, key), bytes, { flag: "wx", mode: 0o444 });
+          }
+          export async function acquire(packages, dir, pnpmFile, read = download) {
+            mkdirSync(dir, { mode: 0o700 });
+            const { body: tool } = await read("/pnpm/-/pnpm-11.28.12.tgz", "application/octet-stream", 16 * mib);
+            assert.equal(hash(tool, "sha512"), pin);
+            writeFileSync(pnpmFile, tool, { flag: "wx", mode: 0o600 });
+            const names = [...packages.keys()], records = Object.create(null);
+            async function worker() {
+              for (;;) {
+                const name = names.pop(); if (!name) return;
+                const selected = packages.get(name);
+                const metaPath = `/${name.replace("/", "%2f")}`;
+                let fullMeta;
+                for (const [kind, accept] of [["full", full], ["abbrev", abbreviated]]) {
+                  const response = await read(metaPath, accept, 240 * mib);
+                  const meta = project(name, selected, response.body, kind === "full");
+                  const body = encode(meta); const key = `${kind}-${hash(name)}`;
+                  save(dir, key, body); records[key] = hash(body);
+                  if (kind === "full") fullMeta = meta;
+                }
+                for (const [v, p] of selected) {
+                  const { body } = await read(p.path, "application/octet-stream", 256 * mib);
+                  assert.equal(hash(body, "sha512"), p.digest);
+                  if (fullMeta.versions[v].dist.shasum) assert.equal(hash(body, "sha1"), fullMeta.versions[v].dist.shasum);
+                  // Identical lock integrities can legitimately share a single payload.
+                  if (!existsSync(join(dir, p.digest))) save(dir, p.digest, body);
+                  const path = `/-/npm/v1/attestations/${name}@${v}`;
+                  const a = await read(path, full, 4 * mib, true);
+                  if (a.status === 200) assert(Array.isArray(JSON.parse(a.body).attestations));
+                  const key = `att-${hash(path)}`;
+                  const data = encode([a.status, a.body.toString("base64")]);
+                  save(dir, key, data); records[key] = hash(data);
+                }
+              }
+            }
+            await Promise.all([worker(), worker(), worker()]);
+            const index = encode(Object.fromEntries(Object.entries(records).sort(([a], [b]) => a.localeCompare(b))));
+            save(dir, "index", index);
+            return hash(index);
+          }
+
+          export function snapshot(packages, dir, expected, cache) {
+            function file(key) {
+              const p = join(dir, key), s = lstatSync(p); assert(s.isFile() && s.nlink === 1); return p;
+            }
+            const index = readFileSync(file("index")); assert.equal(hash(index), expected);
+            const records = JSON.parse(index), routes = new Map();
+            function checked(key) {
+              const bytes = readFileSync(file(key)); assert.equal(hash(bytes), records[key]); delete records[key]; return bytes;
+            }
+            for (const [name, selected] of packages) {
+              const route = {};
+              for (const [kind, bucket] of [["full", "metadata-full"], ["abbrev", "metadata"]]) {
+                const key = `${kind}-${hash(name)}`, bytes = checked(key);
+                // Official two-line pnpm 11 metadata format: HTTP validators, then JSON.
+                // No decision stamp, user HOME, auth, proxy or mirror registry key.
+                const dest = join(cache, "v12", bucket, registryKey, `${name}.jsonl`);
+                mkdirSync(dirname(dest), { recursive: true });
+                writeFileSync(dest, Buffer.concat([Buffer.from("{}\n"), bytes]), { flag: "wx", mode: 0o444 });
+                route[kind] = file(key);
+              }
+              routes.set(`/${name}`, route);
+              for (const [v, p] of selected) {
+                const tar = file(p.digest); assert.equal(hash(readFileSync(tar), "sha512"), p.digest);
+                routes.set(p.path, { tar });
+                const path = `/-/npm/v1/attestations/${name}@${v}`, key = `att-${hash(path)}`;
+                const [status] = JSON.parse(checked(key));
+                assert(status === 200 || status === 404);
+                routes.set(path, { att: file(key), status });
+              }
+            }
+            assert.equal(Object.keys(records).length, 0);
+            return (req, res) => {
+              const route = routes.get(req.url.replace(/%2f/gi, "/").replace(/%40/gi, "@"));
+              // Unknown routes are an error, never a fabricated upstream 404.
+              if (!route || req.method !== "GET") { res.writeHead(403).end(); return; }
+              if (route.att) {
+                const [, data] = JSON.parse(readFileSync(route.att));
+                res.writeHead(route.status, { "Content-Type": full }).end(Buffer.from(data, "base64")); return;
+              }
+              const small = (req.headers.accept || "").includes(abbreviated);
+              const src = route.tar || (small ? route.abbrev : route.full);
+              res.writeHead(200, { "Content-Type": route.tar ? "application/octet-stream" : small ? abbreviated : full });
+              createReadStream(src).on("error", () => res.destroy()).pipe(res);
+            };
+          }
+
+          export async function provision(packages, dir, expected, cache, store, pnpm = "/usr/local/bin/pnpm") {
+            assert.deepEqual(Object.keys(networkInterfaces()), ["lo"], "Only loopback may be available to the build RUN");
+            const handler = snapshot(packages, dir, expected, cache);
+            const home = mkdtempSync(join(tmpdir(), "fetch-"));
+            const server = createServer(handler);
+            try {
+              await new Promise((ok, fail) => server.once("error", fail).listen(0, "127.0.0.1", ok));
+              const config = join(home, ".config/pnpm"); mkdirSync(config, { recursive: true });
+              writeFileSync(join(config, "config.yaml"), `registry: http://127.0.0.1:${server.address().port}/\nfetchRetries: 0\n`);
+              await new Promise((ok, fail) => {
+                const proc = spawn(pnpm, ["fetch", "--ignore-scripts", "--store-dir", store], {
+                  env: { HOME: home, PATH: process.env.PATH, CI: "true", COREPACK_ENABLE_NETWORK: "0" }, stdio: "inherit" });
+                proc.on("error", fail).on("exit", (code) => code === 0 ? ok() : fail(new Error(`pnpm fetch exited ${code}`)));
+              });
+            } finally { server.closeAllConnections(); server.close(); rmSync(home, { recursive: true, force: true }); }
+          }
+
+          if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+            const [mode, lock, dir, ...args] = process.argv.slice(2);
+            const packages = locked(readFileSync(lock, "utf8"));
+            if (mode === "acquire" && args.length === 1) console.log(await acquire(packages, dir, args[0]));
+            else if (mode === "provision" && args.length === 3) await provision(packages, dir, ...args);
+            else throw new Error("Expected acquire or provision with fixed arguments");
+          }
+          JS
+          node_bin=$(command -v node)
+          env -i HOME="$PWD/home" PATH=/usr/bin:/bin "$node_bin" --max-old-space-size=3500 \
+            snapshot.mjs acquire manifests/pnpm-lock.yaml snapshot pnpm.tgz > snapshot.sha
+          [[ "$(cat snapshot.sha)" =~ ^[0-9a-f]{64}$ ]]
+          install -m 0444 snapshot.mjs snapshot/snapshot.mjs
+
+      - name: Build rootless with no external network or credentials
+        run: |
+          cd "$BUILD_DIR"
+          env -i PATH=/usr/bin:/bin HOME="$PWD/home" XDG_RUNTIME_DIR="$PWD/run" TMPDIR="$PWD/tmp" REGISTRY_AUTH_FILE="$PWD/auth.json" \
+            /bin/bash --noprofile --norc -euo pipefail <<'BUILD'
+          [[ "$(id -u)" != 0 ]]
+          mkdir -p "$HOME/.config/containers"
+          # No image subscription/host secret mounts or registry credentials.
+          : > "$HOME/.config/containers/mounts.conf"
+          printf '[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\n' > "$HOME/.config/containers/containers.conf"
+          base=docker.io/library/node@sha256:01b8b70140312dbece7b4b0a802eee55558165fbc2086ca3fd4dce66a5401c38
+          [[ "$(podman info --format '{{.Host.Security.Rootless}}')" == true ]]
+          [[ "$(podman info --format '{{.Store.GraphDriverName}}')" == overlay ]]
+          skopeo copy --preserve-digests "dir:$PWD/base" containers-storage:docker.io/library/node:validator-base
+          [[ "$(podman image inspect --format '{{.Os}}/{{.Architecture}}' "$base")" == linux/amd64 ]]
+          [[ "$(podman image inspect --format '{{.Digest}}' "$base")" == "${base##*@}" ]]
+          rm -r -- base
+          source ./disk.sh; need_disk $((6*1024**3)) "offline container layers and package store"
+          # The legacy builder cannot supply a snapshot. Stage its same eight
+          # regular inputs explicitly, then add only this read-only public mount.
+          mkdir -p context/manifests
+          install -m 0444 recipe/{Containerfile,stages.sh,stages.mjs,isolation.mjs} pnpm.tgz context/
+          install -m 0444 manifests/{package.json,pnpm-workspace.yaml,pnpm-lock.yaml} context/manifests/
+          podman build --pull=never --no-cache --network=none --volume "$PWD/snapshot:/run/validator-snapshot:ro" \
+            --build-arg "NODE_IMAGE=$base" --build-arg NODE_VERSION=22.23.5 --build-arg "SNAPSHOT_SHA256=$(cat snapshot.sha)" \
+            --build-arg PNPM_SHA512=94833387e35d503e8ad1010417cdeb82c120e7e69bafdf0a9db0690515beae7159274571e692b96abc2a085d3566fec54381afd978f65f64a85362dfd7e108f7 \
+            -t localhost/ticket-validation:provisioning context
+          rm -r -- snapshot
+          cap=$(cat cap); need_disk $((2*cap+512*1024**2)) "compressed OCI layers and the portable tar"
+          (ulimit -c 0; ulimit -f "$((cap/1024))"
+           skopeo copy --format oci containers-storage:localhost/ticket-validation:provisioning "oci-archive:$PWD/result/validator.oci.tar:validator")
+          BUILD
+
+      - name: Verify the portable OCI archive and record its manifest digest
+        run: |
+          cd "$BUILD_DIR"
+          python3 -I - <<'PY'
+          import hashlib, json, os, re, tarfile
+          from pathlib import Path
+          out = Path("result"); archive = out / "validator.oci.tar"
+          cap = int(Path("cap").read_text())
+          assert 0 < archive.stat().st_size < cap <= 2 * 1024**3
+          oci = "application/vnd.oci.image."
+          digest = lambda f: hashlib.file_digest(f, "sha256").hexdigest()
+          with tarfile.open(archive, "r:") as tar:
+              files = {}
+              for item in tar:
+                  name = item.name.removeprefix("./")
+                  if item.isdir() and name in ("", ".", "blobs", "blobs/sha256"): continue
+                  assert item.isreg() and name not in files and len(files) < 160
+                  assert name in ("index.json", "oci-layout") or re.fullmatch(r"blobs/sha256/[0-9a-f]{64}", name)
+                  files[name] = item
+              used = {"index.json", "oci-layout"}
+              def obj(name):
+                  assert files[name].size <= 16 * 1024**2
+                  return json.load(tar.extractfile(files[name]))
+              def blob(d, types):
+                  assert set(d) <= {"mediaType","digest","size","annotations","platform"}
+                  assert d["mediaType"] in types and re.fullmatch(r"sha256:[0-9a-f]{64}", d["digest"])
+                  key = "blobs/sha256/" + d["digest"][7:]
+                  assert type(d["size"]) is int and 0 < d["size"] == files[key].size
+                  with tar.extractfile(files[key]) as f: assert digest(f) == d["digest"][7:]
+                  used.add(key); return key
+              assert obj("oci-layout") == {"imageLayoutVersion":"1.0.0"}
+              ix = obj("index.json"); assert ix["schemaVersion"] == 2
+              desc, = ix["manifests"]; manifest = obj(blob(desc, {oci+"manifest.v1+json"}))
+              assert manifest["schemaVersion"] == 2 and manifest["mediaType"] == oci+"manifest.v1+json"
+              cfg = obj(blob(manifest["config"], {oci+"config.v1+json"}))
+              layers = manifest["layers"]; assert 0 < len(layers) <= 128
+              assert cfg["os"] == "linux" and cfg["architecture"] == "amd64"
+              assert cfg["config"]["User"] == "10001:10001" and cfg["config"]["Entrypoint"] == ["/opt/validate/stages.sh"]
+              assert cfg["rootfs"]["type"] == "layers" and len(cfg["rootfs"]["diff_ids"]) == len(layers)
+              assert all(re.fullmatch(r"sha256:[0-9a-f]{64}", d) for d in cfg["rootfs"]["diff_ids"])
+              for layer in layers: blob(layer, {oci+"layer.v1.tar"+s for s in ("","+gzip","+zstd")})
+              assert used == set(files)
+          with archive.open("rb") as f: archive_sha = digest(f)
+          evidence = dict(repository="tmgleitsmann/excalidraw", control_sha=os.environ["GITHUB_SHA"],
+                          run_id=os.environ["GITHUB_RUN_ID"], platform="linux/amd64", manifest=desc["digest"],
+                          archive_sha256=archive_sha, archive_bytes=archive.stat().st_size, layers=len(layers),
+                          base="sha256:01b8b70140312dbece7b4b0a802eee55558165fbc2086ca3fd4dce66a5401c38",
+                          snapshot_sha256=Path("snapshot.sha").read_text().strip(), pnpm="11.28.12", locked_packages=1291, runtime_acceptance="not tested",
+                          inputs={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for folder in ("recipe","manifests")
+                                  for p in sorted(Path(folder).iterdir())})
+          (out/"evidence.json").write_text(json.dumps(evidence, sort_keys=True, indent=2)+"\n")
+          (out/"SHA256SUMS").write_text(f"{archive_sha}  validator.oci.tar\n")
+          # Include conservative headroom for the outer Actions ZIP framing.
+          assert sum(f.stat().st_size for f in out.iterdir()) + 2 * 1024**2 <= cap
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:
+              print(f"OCI manifest: `{desc['digest']}`. Archive: {archive.stat().st_size:,} bytes.", file=f)
+              print("Download the one-day artifact from this run. It is visible to signed-in readers of this public repository. "
+                    "Check SHA256SUMS before extracting the OCI layout. This is not a signature, a published image or runtime acceptance.", file=f)
+          PY
+
+      - name: Upload verified OCI layout archive and evidence only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: validator-linux-amd64-${{ github.run_id }}
+          path: |
+            ${{ env.BUILD_DIR }}/result/validator.oci.tar
+            ${{ env.BUILD_DIR }}/result/evidence.json
+            ${{ env.BUILD_DIR }}/result/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1

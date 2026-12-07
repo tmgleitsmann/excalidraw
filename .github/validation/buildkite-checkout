@@ -1,0 +1,5 @@
+#!/bin/sh
+# Install as the dedicated agent's *global checkout hook*, not a repo hook.
+# This replaces default checkout: no Git operations or candidate hooks here.
+set -eu
+exec /usr/bin/python3 -I /opt/ticket-validation/ci/validate.py buildkite-checkout

@@ -1,0 +1,31 @@
+# Build only in the manual provisioning workflow. The legacy build-image.py
+# does not provide the required read-only snapshot and will fail explicitly.
+ARG NODE_IMAGE
+FROM ${NODE_IMAGE}
+ARG PNPM_SHA512
+ARG NODE_VERSION
+ARG SNAPSHOT_SHA256
+WORKDIR /opt/validate
+COPY pnpm.tgz /tmp/pnpm.tgz
+RUN test "$(node --version)" = "v${NODE_VERSION}" && \
+    printf '%s  /tmp/pnpm.tgz\n' "$PNPM_SHA512" | sha512sum --check --status && \
+    mkdir -p /opt/validate/pnpm && tar -xzf /tmp/pnpm.tgz --strip-components=1 -C /opt/validate/pnpm && \
+    ln -sf /opt/validate/pnpm/bin/pnpm.mjs /usr/local/bin/pnpm && \
+    test "$(/usr/local/bin/pnpm --version)" = "11.28.12" && rm /tmp/pnpm.tgz
+COPY manifests/ /opt/validate/baseline/
+WORKDIR /opt/validate/baseline
+# The public snapshot mount exists during RUN only. Verify the workflow's
+# helper before using it. It checks the index, policy records, tarballs and
+# loopback-only network before launching pnpm with a new temporary HOME.
+RUN sha256sum package.json pnpm-workspace.yaml pnpm-lock.yaml > /opt/validate/trusted-manifests.sha256 && \
+    { test -n "$SNAPSHOT_SHA256" && test -f /run/validator-snapshot/snapshot.mjs || \
+      { echo 'Use the manual validator builder with its verified public snapshot.' >&2; exit 1; }; } && \
+    printf '%s  /run/validator-snapshot/snapshot.mjs\n' 9e0b17872c5778e6159141c92602033b0e9d73e21a446fce22daef19e4045679 | sha256sum --check --status && \
+    node /run/validator-snapshot/snapshot.mjs provision pnpm-lock.yaml /run/validator-snapshot \
+      "$SNAPSHOT_SHA256" /opt/validate/policy /opt/validate/store && \
+    chmod -R a+rX /opt/validate/store /opt/validate/policy && rm -rf node_modules
+COPY stages.sh stages.mjs isolation.mjs /opt/validate/
+RUN chmod 0555 /opt/validate/stages.sh && chmod 0444 /opt/validate/stages.mjs
+WORKDIR /work
+USER 10001:10001
+ENTRYPOINT ["/opt/validate/stages.sh"]
