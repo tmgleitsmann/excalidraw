@@ -1,0 +1,11 @@
+steps:
+  - label: validate-candidate
+    if: build.source == 'api'
+    key: validate-candidate
+    agents:
+      queue: ticket-validation-only
+    timeout_in_minutes: 65
+    retry:
+      manual:
+        allowed: false
+    command: /usr/bin/python3 -I /opt/ticket-validation/ci/validate.py buildkite

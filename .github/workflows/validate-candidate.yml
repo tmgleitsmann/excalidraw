@@ -1,0 +1,54 @@
+name: Isolated candidate validation
+run-name: validate ${{ inputs.request_id }} ${{ inputs.candidate_sha }}
+"on":
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        required: true
+        type: string
+        description: Reviewed candidate commit
+      test_path:
+        required: true
+        type: string
+        description: Public regression test path
+      case_sha256:
+        required: true
+        type: string
+        description: Digest of the approved test case
+      request_id:
+        required: true
+        type: string
+        description: Opaque dispatch intent
+permissions: {}
+jobs:
+  validate-candidate:
+    name: validate-candidate
+    if: ${{ github.repository_id == '1487433005' && github.repository == 'tmgleitsmann/excalidraw' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && github.ref_protected && github.actor_id == vars.VALIDATION_ACTOR_ID && github.run_attempt == 1 && github.sha == vars.VALIDATION_CONTROL_SHA }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - name: Validate the reviewed commit
+        env:
+          VALIDATION_CONTROL_SHA: ${{ vars.VALIDATION_CONTROL_SHA }}
+          VALIDATION_ACTOR_ID: ${{ vars.VALIDATION_ACTOR_ID }}
+          VALIDATION_DRIVER_SHA256: ${{ vars.VALIDATION_DRIVER_SHA256 }}
+          VALIDATION_IMAGE: ${{ vars.VALIDATION_IMAGE }}
+        shell: bash --noprofile --norc -euo pipefail {0}
+        run: |-
+          [[ "${GITHUB_REPOSITORY}" == tmgleitsmann/excalidraw && "${GITHUB_REPOSITORY_ID}" == 1487433005 ]]
+          [[ "${GITHUB_REF}" == refs/heads/master && "${GITHUB_REF_PROTECTED}" == true && "${GITHUB_EVENT_NAME}" == workflow_dispatch ]]
+          [[ "${GITHUB_ACTOR_ID}" == "${VALIDATION_ACTOR_ID}" && "${GITHUB_RUN_ATTEMPT}" == 1 ]]
+          [[ "${VALIDATION_CONTROL_SHA}" =~ ^[a-f0-9]{40}$ && "${VALIDATION_DRIVER_SHA256}" =~ ^[a-f0-9]{64}$ ]]
+          [[ "${GITHUB_SHA}" == "${VALIDATION_CONTROL_SHA}" && "${GITHUB_WORKFLOW_SHA}" == "${GITHUB_SHA}" ]]
+          d="$(mktemp -d)"
+          trap 'rm -rf -- "$d"' EXIT
+          git_clean() {
+            env -i PATH=/usr/bin:/bin HOME="$d" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https \
+              /usr/bin/git -c core.hooksPath=/dev/null -c http.followRedirects=false "$@"
+          }
+          git_clean init --quiet --bare --template= "$d/control.git"
+          git_clean --git-dir="$d/control.git" fetch --quiet --no-tags --depth=1 https://github.com/tmgleitsmann/excalidraw.git refs/heads/master
+          [[ "$(git_clean --git-dir="$d/control.git" rev-parse 'FETCH_HEAD^{commit}')" == "${VALIDATION_CONTROL_SHA}" ]]
+          git_clean --git-dir="$d/control.git" cat-file blob "${VALIDATION_CONTROL_SHA}:.github/validation/validate.py" > "$d/validate.py"
+          printf '%s  %s\n' "$VALIDATION_DRIVER_SHA256" "$d/validate.py" | sha256sum --check --status
+          /usr/bin/python3 -I "$d/validate.py" github

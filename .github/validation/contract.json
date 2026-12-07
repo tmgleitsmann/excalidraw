@@ -1,0 +1,34 @@
+{
+  "version": 2,
+  "repository": "tmgleitsmann/excalidraw",
+  "repository_id": "1487433005",
+  "control_ref": "refs/heads/master",
+  "inputs": ["candidate_sha", "test_path", "request_id", "case_sha256"],
+  "case_sha256": "64 lowercase hex; SHA-256 of the exact UTF-8 Vitest fullName bound to approved local red and green evidence, no added newline or normalization",
+  "candidate_sha": "40 lowercase hexadecimal characters; exact tip of one droid/* ref",
+  "request_id": "32 lowercase hexadecimal characters, unique per provider intent",
+  "test_path": "repo-relative regular *.test.ts or *.test.tsx under packages/ or excalidraw-app/",
+  "github": {
+    "workflow": ".github/workflows/validate-candidate.yml",
+    "event": "workflow_dispatch",
+    "runner": "github-hosted ubuntu-24.04 Linux X64",
+    "run_name": "validate <request_id> <candidate_sha>",
+    "job": "validate-candidate",
+    "run_id": "decimal run ID string; attempt 1 only"
+  },
+  "buildkite": {
+    "definition": ".buildkite/validation.yml",
+    "source": "api",
+    "payload": "meta_data",
+    "job": "validate-candidate",
+    "run_id": "canonical lowercase build UUID"
+  },
+  "receipt_prefix": "VALIDATION_RESULT ",
+  "receipt": {
+    "schema": 2,
+    "keys": ["schema", "request_id", "provider", "candidate_sha", "test_path", "case_sha256", "repository", "control_sha", "job", "conclusion", "run_id"],
+    "providers": ["github", "buildkite"],
+    "conclusion": "success"
+  },
+  "live_pins_included": false
+}

@@ -1,0 +1,24 @@
+# Build only in the trusted provisioning lane with build-image.py. The
+# context is assembled there, never a ticket checkout or a developer home.
+ARG NODE_IMAGE
+FROM ${NODE_IMAGE}
+ARG PNPM_SHA512
+ARG NODE_VERSION
+WORKDIR /opt/validate
+COPY pnpm.tgz /tmp/pnpm.tgz
+RUN test "$(node --version)" = "v${NODE_VERSION}" && \
+    printf '%s  /tmp/pnpm.tgz\n' "$PNPM_SHA512" | sha512sum --check --status && \
+    mkdir -p /opt/validate/pnpm && tar -xzf /tmp/pnpm.tgz --strip-components=1 -C /opt/validate/pnpm && \
+    ln -sf /opt/validate/pnpm/bin/pnpm.mjs /usr/local/bin/pnpm && \
+    test "$(/usr/local/bin/pnpm --version)" = "11.28.12" && rm /tmp/pnpm.tgz
+COPY manifests/ /opt/validate/baseline/
+WORKDIR /opt/validate/baseline
+# No candidate code, plugins, hooks, user npmrc, or credentials in this build.
+RUN sha256sum package.json pnpm-workspace.yaml pnpm-lock.yaml > /opt/validate/trusted-manifests.sha256 && \
+    pnpm fetch --ignore-scripts --store-dir /opt/validate/store && \
+    chmod -R a+rX /opt/validate/store && rm -rf node_modules
+COPY stages.sh stages.mjs isolation.mjs /opt/validate/
+RUN chmod 0555 /opt/validate/stages.sh && chmod 0444 /opt/validate/stages.mjs
+WORKDIR /work
+USER 10001:10001
+ENTRYPOINT ["/opt/validate/stages.sh"]
