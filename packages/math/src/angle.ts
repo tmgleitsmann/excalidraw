@@ -8,10 +8,11 @@ import type {
   Radians,
 } from "./types";
 
-export const normalizeRadians = (angle: Radians): Radians =>
-  angle < 0
-    ? (((angle % (2 * Math.PI)) + 2 * Math.PI) as Radians)
-    : ((angle % (2 * Math.PI)) as Radians);
+export const normalizeRadians = (angle: Radians): Radians => {
+  const fullTurn = 2 * Math.PI;
+  const remainder = angle % fullTurn;
+  return (angle < 0 ? (remainder + fullTurn) % fullTurn : remainder) as Radians;
+};
 
 /**
  * Return the polar coordinates for the given cartesian point represented by
