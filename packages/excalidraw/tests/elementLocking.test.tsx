@@ -1,4 +1,5 @@
 import { KEYS } from "@excalidraw/common";
+import { pointFrom } from "@excalidraw/math";
 
 import { actionSelectAll } from "../actions";
 import { t } from "../i18n";
@@ -113,6 +114,62 @@ describe("element locking", () => {
     ]);
     API.executeAction(actionSelectAll);
     expect(API.getSelectedElements().length).toBe(1);
+  });
+
+  it.each([
+    ["Select All", "rectangle first"],
+    ["Select All", "line first"],
+    ["Select All", "line only"],
+    ["click", "rectangle first"],
+  ] as const)("drags the line midpoint after %s (%s)", (selection, order) => {
+    const rectangle = API.createElement({
+      type: "rectangle",
+      x: 300,
+      y: 300,
+      locked: true,
+    });
+    const line = API.createElement({
+      type: "line",
+      x: 100,
+      y: 100,
+      width: 100,
+      height: 0,
+      points: [pointFrom(0, 0), pointFrom(100, 0)],
+    });
+    API.setElements(
+      {
+        "rectangle first": [rectangle, line],
+        "line first": [line, rectangle],
+        "line only": [line],
+      }[order],
+    );
+    mouse.clickAt(250, 250);
+    if (selection === "Select All") {
+      Keyboard.withModifierKeys({ ctrl: true }, () =>
+        Keyboard.keyPress(KEYS.A),
+      );
+    } else {
+      mouse.clickAt(125, 100);
+    }
+    expect(API.getSelectedElement().id).toBe(line.id);
+
+    mouse.downAt(150, 100);
+    mouse.moveTo(150, 150);
+    mouse.upAt(150, 150);
+
+    const { x, y, points } = API.getElement(line);
+    expect(points.map(([dx, dy]) => [x + dx, y + dy])).toEqual([
+      [100, 100],
+      [150, 150],
+      [200, 100],
+    ]);
+    if (order !== "line only") {
+      expect(API.getElement(rectangle)).toMatchObject({
+        x: 300,
+        y: 300,
+        locked: true,
+      });
+    }
   });
 
   it("clicking on a locked element should not select the unlocked element beneath it", () => {
