@@ -66,6 +66,17 @@ describe("BinaryHeap", () => {
   });
 
   describe("remove", () => {
+    it("keeps all items when the value is absent", () => {
+      const heap = numberHeap();
+      [3, 1, 2].forEach((n) => heap.push(n));
+
+      heap.remove(99);
+
+      expect(heap.size()).toBe(3);
+      expect(drain(heap)).toEqual([1, 2, 3]);
+      expect(heap.pop()).toBe(null);
+    });
+
     it("removes an interior element and keeps the rest ordered", () => {
       const heap = numberHeap();
       [5, 3, 8, 1, 9].forEach((n) => heap.push(n));
