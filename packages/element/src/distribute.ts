@@ -27,10 +27,10 @@ export const distributeElements = (
   /** measures the labels of the bound arrows the distribution moves */
   renderEnvironment?: RenderEnvironment,
 ): NonDeletedExcalidrawElement[] => {
-  const [start, mid, end, extent] =
+  const [start, mid, extent] =
     distribution.axis === "x"
-      ? (["minX", "midX", "maxX", "width"] as const)
-      : (["minY", "midY", "maxY", "height"] as const);
+      ? (["minX", "midX", "width"] as const)
+      : (["minY", "midY", "height"] as const);
 
   const bounds = getCommonBoundingBox(selectedElements);
   const groups = getSelectedElementsByGroup(
@@ -50,19 +50,10 @@ export const distributeElements = (
   const step = (bounds[extent] - span) / (groups.length - 1);
 
   if (step < 0) {
-    // If we have a negative step, we'll need to distribute from centers
-    // rather than from gaps. Buckle up, this is a weird one.
-
-    // Get indices of boxes that define start and end of our bounding box
-    const index0 = groups.findIndex((g) => g[1][start] === bounds[start]);
-    const index1 = groups.findIndex((g) => g[1][end] === bounds[end]);
-
-    // Get our step, based on the distance between the center points of our
-    // start and end boxes
-    const step =
-      (groups[index1][1][mid] - groups[index0][1][mid]) / (groups.length - 1);
-
-    let pos = groups[index0][1][mid];
+    // Groups are sorted by center, which can differ from their edge order.
+    const firstCenter = groups[0][1][mid];
+    const lastIndex = groups.length - 1;
+    const centerStep = (groups[lastIndex][1][mid] - firstCenter) / lastIndex;
 
     return groups.flatMap(([group, box], index) => {
       const translation = {
@@ -70,10 +61,9 @@ export const distributeElements = (
         y: 0,
       };
 
-      // Don't move our start and end boxes
-      if (index !== index0 && index !== index1) {
-        pos += step;
-        translation[distribution.axis] = pos - box[mid];
+      if (index !== 0 && index !== lastIndex) {
+        translation[distribution.axis] =
+          firstCenter + index * centerStep - box[mid];
       }
 
       return group.map((element) => {
