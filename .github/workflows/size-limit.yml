@@ -3,29 +3,78 @@ on:
   pull_request:
     branches:
       - master
+permissions:
+  contents: read
 jobs:
-  size:
-    runs-on: ubuntu-latest
+  base:
+    runs-on: ubuntu-24.04
     env:
-      CI_JOB_NUMBER: 1
-    steps:
-      - name: Checkout repository
+      REVISION: ${{ github.event.pull_request.base.sha }}
+    outputs:
+      sizes: ${{ steps.measure.outputs.sizes }}
+    steps: &measure
+      - name: Checkout PR merge and its two parents
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-      - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 22.x
-          cache: pnpm
-      - name: Install in packages/excalidraw
-        run: pnpm install --frozen-lockfile
+          node-version: 22.23.5
+      - name: Setup pnpm from the common packageManager pin
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - name: Build the exact revision
+        run: |
+          manager=$(node -p 'require("./package.json").packageManager')
+          git checkout --detach "$REVISION"
+          test "pnpm@$(pnpm --version)" = "$manager"
+          pnpm install --frozen-lockfile
+          pnpm --dir packages/excalidraw run build:esm
+      - name: Measure production ESM with the same policy on both revisions
+        id: measure
         working-directory: packages/excalidraw
-        env:
-          CI: true
-      - uses: andresz1/size-limit-action@e7493a72a44b113341c0cf6186ab49c17c4b65c1 # v1
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          build_script: build:esm
-          skip_step: install
-          directory: packages/excalidraw
+        run: |
+          git show "$GITHUB_SHA:packages/excalidraw/.size-limit.json" > .size-limit.json
+          node -e 'for (const pkg of ["size-limit", "@size-limit/preset-big-lib"]) require("node:assert/strict").equal(require(pkg + "/package.json").version, "9.0.0")'
+          shopt -s failglob globstar
+          for file in dist/prod/{index.js,fonts-google.js,fonts-google-catalog.js,chunk-*.js} dist/prod/**/*.js; do
+            test -s "$file" || { echo "Empty bundle: $file"; exit 1; }
+          done
+          for source in **/*.chunk.ts; do
+            entry=${source##*/}
+            test -s "dist/prod/${entry%.ts}.js" || { echo "Missing entry: $entry"; exit 1; }
+          done
+          for source in locales/*.json; do
+            code=${source#locales/}
+            files=(dist/prod/locales/"${code%.json}"-*.js)
+            test "${#files[@]}" -eq 1
+          done
+          # Catch missing imports (including individual shared chunks) before a
+          # smaller, broken distribution gets credit. Never measure this re-bundle.
+          pnpm exec esbuild dist/prod/*.js --bundle --packages=external --format=esm --log-level=error --outdir="$RUNNER_TEMP/verify-imports"
+          # Absolute gzip ceilings at the ESM migration baseline, not a mapping
+          # of the former 340/290/900 kB webpack main/locale/vendor budgets.
+          status=0
+          pnpm exec size-limit --json > "$RUNNER_TEMP/sizes.json" || status=$?
+          jq . "$RUNNER_TEMP/sizes.json"
+          sizes=$(jq -ce 'select(type == "array" and length > 0 and all(.[];
+            (.size | type) == "number" and .size > 0 and (.sizeLimit | type) == "number"))
+            | map({key: .name, value: .size}) | from_entries' "$RUNNER_TEMP/sizes.json")
+          echo "sizes=$sizes" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_JOB" == size ]]; then
+            jq -ner --argjson head "$sizes" --argjson base "$BASE_SIZES" '
+              if ($base | keys) != ($head | keys) then error("Mismatched size groups") else
+              "| gzip bytes | Base | PR | Change |\n|---|---:|---:|---:|",
+              ($head | keys[] as $k | "| \($k) | \($base[$k]) | \(.[$k]) | \(.[$k] - $base[$k]) |") end' >> "$GITHUB_STEP_SUMMARY"
+            exit "$status"
+          fi
+  size:
+    needs: base
+    # Don't let the original size check be skipped/successful on a missing base.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    env:
+      REVISION: ${{ github.event.pull_request.head.sha }}
+      BASE_SIZES: ${{ needs.base.outputs.sizes }}
+    steps: *measure
