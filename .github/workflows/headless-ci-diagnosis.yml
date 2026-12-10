@@ -1,0 +1,133 @@
+name: Headless test diagnosis
+run-name: headless-${{ inputs.mode }}-${{ inputs.nonce }}
+"on":
+  pull_request:
+    paths:
+      - .github/workflows/headless-ci-diagnosis.yml
+      - tools/headless-ci/**
+  workflow_dispatch:
+    inputs:
+      mode:
+        required: true
+        type: string
+      nonce:
+        required: true
+        type: string
+      primary_id:
+        required: false
+        type: string
+        default: ""
+      envelope:
+        required: false
+        type: string
+        default: ""
+permissions: {}
+jobs:
+  preflight:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/headless-ci
+      - name: Ensure Ubuntu supplies the namespace tool
+        run: test -x /usr/bin/bwrap || (sudo apt-get -qq update && sudo apt-get -qq -y install --no-install-recommends bubblewrap)
+      - name: Verify pinned CLI, with no key or model call
+        run: python3 -IB tools/headless-ci/runner/native.py preflight
+  primary:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'primary' && github.repository_id == '1487433005' && github.ref == 'refs/heads/master' && github.ref_protected && github.run_attempt == 1 && github.sha == vars.HEADLESS_CONTROL_SHA && github.actor_id == vars.HEADLESS_ACTOR_ID
+    environment: headless-diagnosis
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: tools/headless-ci
+          persist-credentials: false
+      - name: Initialize private workspace
+        env:
+          ENROLLMENT: ${{ secrets.HEADLESS_ENROLLMENT }}
+        run: |
+          set -eu
+          umask 077
+          test "$GITHUB_SHA" = "$GITHUB_WORKFLOW_SHA"
+          test -n "$ENROLLMENT"
+          work=$(mktemp -d "$RUNNER_TEMP/headless.XXXXXXXX")
+          printf '%s' "$ENROLLMENT" > "$work/enrollment.json"
+          mkdir "$work/challenge" "$work/result"
+          printf 'HEADLESS_WORK=%s\nHEADLESS_ENROLLMENT=%s/enrollment.json\n' "$work" "$work" >> "$GITHUB_ENV"
+      - name: Issue public ephemeral challenge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: HEADLESS_UPLOAD="$HEADLESS_WORK/challenge" python3 -IB tools/headless-ci/sealed_transport.py challenge
+      - name: Publish only the public challenge
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: headless-challenge
+          path: ${{ env.HEADLESS_WORK }}/challenge/challenge.json
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: false
+      - name: Prepare trusted native CLI
+        run: |
+          if ! test -x /usr/bin/bwrap || ! test -x /usr/bin/socat; then
+            sudo apt-get -qq update
+            sudo apt-get -qq -y install --no-install-recommends bubblewrap socat
+          fi
+          python3 -IB tools/headless-ci/runner/hosted.py prepare
+      - name: Check and decrypt one matching grant
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB tools/headless-ci/sealed_transport.py receive
+      - name: Diagnose authorized evidence in isolation
+        env:
+          HEADLESS_FACTORY_KEY: ${{ secrets.HEADLESS_FACTORY_KEY }}
+        run: python3 -IB tools/headless-ci/runner/hosted.py diagnose
+      - name: Encrypt the private result
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: HEADLESS_UPLOAD="$HEADLESS_WORK/result" python3 -IB tools/headless-ci/sealed_transport.py finish
+      - name: Publish only the encrypted response
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: headless-result
+          path: ${{ env.HEADLESS_WORK }}/result/result.pgp
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: false
+  carrier:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'publish-grant' && github.repository_id == '1487433005' && github.ref == 'refs/heads/master' && github.ref_protected && github.run_attempt == 1 && github.sha == vars.HEADLESS_CONTROL_SHA && github.actor_id == vars.HEADLESS_ACTOR_ID
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: tools/headless-ci
+          persist-credentials: false
+      - name: Validate and stage grant ciphertext
+        run: |
+          set -eu
+          test "$GITHUB_SHA" = "$GITHUB_WORKFLOW_SHA"
+          HEADLESS_UPLOAD=$(mktemp -d "$RUNNER_TEMP/grant.XXXXXXXX")
+          export HEADLESS_UPLOAD
+          python3 -IB tools/headless-ci/sealed_transport.py carrier
+          printf 'HEADLESS_UPLOAD=%s\n' "$HEADLESS_UPLOAD" >> "$GITHUB_ENV"
+      - name: Publish only the encrypted grant
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: headless-grant-${{ inputs.primary_id }}
+          path: ${{ env.HEADLESS_UPLOAD }}/grant.pgp
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: false
