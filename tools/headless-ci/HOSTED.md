@@ -11,6 +11,8 @@ The provider owns the test verdict. This workflow accepts a private controller�
 
 ## Deployment prerequisites
 
+Preflight and diagnosis use the same GitHub-hosted Ubuntu 26.04 x64 image, with the distribution’s Bubblewrap package and AppArmor policy. Do not disable host security policy to make the preflight pass. The credential-free preflight prints stage names, not native output or environment values.
+
 Publishing the files does not enroll an issuer or operate a listener. Configure repository variables `HEADLESS_CONTROL_SHA` (reviewed protected master commit) and `HEADLESS_ACTOR_ID` (sole dispatcher). Limit the GitHub environment `headless-diagnosis` to protected master. Only this environment may supply `HEADLESS_ENROLLMENT` and the dedicated inference-only `HEADLESS_FACTORY_KEY`. Never use a repository-wide model key in a public same-repository PR workflow. No proof of a configured secret, successful model authentication, or live egress follows from a green preflight.
 
 `HEADLESS_ENROLLMENT` is private JSON: `repository`, `branch`, `workflow_sha`, integer `repository_id`, `workflow_id`, `actor_id`, `issuer_public_b64`, and `issuer_fingerprint`. The issuer’s secret signing/decryption key remains outside GitHub. Repository variables and enrollment must agree with GitHub’s run and ref. **Any new master commit stops admissions**, even if unrelated to these tools. The private controller must report that hold to the operator. After reviewing the exact protected diff, the operator updates the controller pin, `HEADLESS_CONTROL_SHA` and enrollment together; do not automatically trust the new tip, move the old grant or rerun an ambiguous dispatch. The account's existing limits and dedicated key remain under operator control.

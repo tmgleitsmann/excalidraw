@@ -110,25 +110,35 @@ def namespace(native, guard, packet, settings, *, probe=None, proxy=None, ca="/e
     return args + ["--remount-ro", "/", "--chdir", "/evidence"]
 
 
-def preflight(directory, native):
+def preflight(directory, native, announce=lambda stage: None):
+    announce("verify executable digest")
     verify_native(native)
+    announce("compile isolation checks")
     guard, probe = directory/"guard", directory/"probe"
     build_program("proc_guard.c", guard)
     build_program("isolation_probe.c", probe)
     packet, settings = directory/"test-packet", directory/"test-settings"
     packet.write_text('{"probe":true}')
     settings.write_text(json.dumps(process.restrictions("gpt-5.4")))
+    announce("resolve system runtime libraries")
     cmd = namespace(native, guard, packet, settings, probe=probe) + ["/bin/proc-guard"]
-    def run(args):
-        return subprocess.run(cmd + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, env={}, timeout=15, check=True).stdout
-    check(run(["/bin/check-isolation"]) == b"")
-    check(run(["/opt/droid", "--version"]).strip() == b"1.29.0")
-    help_text = run(["/opt/droid", "exec", "--help"])
+    def run(stage, args):
+        announce(stage)
+        proc = subprocess.run(cmd + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, env={}, timeout=15)
+        if proc.returncode:
+            if proc.stderr.startswith(b"bwrap:"):
+                announce("namespace launcher did not start the sandboxed program")
+            announce(f"sandbox command exit {proc.returncode}")
+            raise Closed("preflight command failed")
+        return proc.stdout
+    check(run("test isolation boundary", ["/bin/check-isolation"]) == b"")
+    check(run("test CLI version", ["/opt/droid", "--version"]).strip() == b"1.29.0")
+    help_text = run("check model and reasoning support", ["/opt/droid", "exec", "--help"])
     check(all(word in help_text for word in (b"--only-tools", b"--disable-builtin-skills", b"--settings", b"--reasoning-effort")))
     check(re.search(rb"(?m)^\s*gpt-5\.4\s+GPT-5\.4\s*$", help_text) and
           re.search(rb"GPT-5\.4: supports reasoning: Yes; supported: \[[^]\n]*\bhigh\b", help_text))
-    listing = run(["/opt/droid", "exec", "--settings", "/control/settings.json", "--disable-builtin-skills",
+    listing = run("check read-only tool list", ["/opt/droid", "exec", "--settings", "/control/settings.json", "--disable-builtin-skills",
                    "--model", "gpt-5.4", "--reasoning-effort", "high", "--only-tools", "Read", "--list-tools"]).decode()
     tools = [line.strip()[2:] for line in listing.splitlines() if line.strip().startswith("• ")]
     check(tools and [line for line in tools if not line.endswith(" - status: blocked")] == ["Read - status: allowed"])
@@ -142,6 +152,7 @@ if __name__ == "__main__":
             raise Closed("expected preflight")
         with tempfile.TemporaryDirectory(prefix="headless-preflight-") as tmp:
             directory = Path(tmp)
-            preflight(directory, install(directory))
+            print("Download and verify the pinned public CLI package.", flush=True)
+            preflight(directory, install(directory), lambda stage: print(stage, flush=True))
     except (OSError, ValueError, tarfile.TarError, subprocess.SubprocessError):
         sys.exit("Pinned CLI preflight unavailable.")
