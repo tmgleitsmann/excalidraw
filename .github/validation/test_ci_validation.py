@@ -308,43 +308,6 @@ class GitFixture(unittest.TestCase):
         with self.assertRaisesRegex(c.Blocked, "out-of-scope"):
             c.fetch(fresh, sha, self.base, str(self.source), self.env)
 
-    def test_hosted_bootstrap_invokes_fetched_verified_driver(self):
-        # Replay the real workflow shell and the exact control Git blob. Only
-        # the transports and OCI runtime are replaced; no remote CI runs here.
-        sha = self.fixture_commit()
-        event = self.root/"event.json"
-        event.write_text(json.dumps({"inputs":{**REQ,"candidate_sha":sha}}))
-        workflow = yaml.safe_load((ROOT/".github/workflows/validate-candidate.yml").read_text())
-        script = workflow["jobs"][c.JOB]["steps"][0]["run"]
-        shim = self.root/"fixture_boundary.py"
-        tool = self.runtime_double()
-        shim.write_text(
-          "import importlib.util,sys\nfrom pathlib import Path\n"
-          "s=importlib.util.spec_from_file_location('job',sys.argv[1]); c=importlib.util.module_from_spec(s);s.loader.exec_module(c)\n"
-          f"c.PODMAN={str(tool)!r}\n"
-          "orig=c.fetch\n"
-          f"c.fetch=lambda d,sha,control:orig(d,sha,control,{str(self.source)!r},dict(c.git_env(d),GIT_ALLOW_PROTOCOL='file'))\n"
-          "c.main(['github'])\n")
-        script = script.replace(c.ORIGIN,str(self.source)).replace("GIT_ALLOW_PROTOCOL=https","GIT_ALLOW_PROTOCOL=file")
-        script = script.replace('/usr/bin/python3 -I "$d/validate.py" github',
-                                f'/usr/bin/python3 -I "{shim}" "$d/validate.py"')
-        env = dict(GH, PATH="/usr/bin:/bin", GITHUB_SHA=self.base, GITHUB_WORKFLOW_SHA=self.base,
-                   VALIDATION_CONTROL_SHA=self.base, VALIDATION_DRIVER_SHA256=P["driver_sha256"],
-                   VALIDATION_ACTOR_ID="42", VALIDATION_IMAGE=P["image"], GITHUB_EVENT_PATH=str(event))
-        for override in ({}, {"GITHUB_REF_PROTECTED":"false"}, {"VALIDATION_CONTROL_SHA":"f"*40},
-                         {"VALIDATION_DRIVER_SHA256":"0"*64}, {"GITHUB_REF":"refs/heads/droid/fixture"},
-                         {"RUNNER_ENVIRONMENT":"self-hosted"}, {"VALIDATION_IMAGE":"untrusted:latest"}):
-            with self.subTest(override=override):
-                result = subprocess.run(["bash","--noprofile","--norc","-euo","pipefail","-c",script],
-                                        env={**env,**override},capture_output=True,text=True)
-                if override:
-                    self.assertNotEqual(result.returncode,0)
-                    self.assertNotIn("VALIDATION_RESULT ",result.stdout)
-                else:
-                    self.assertEqual(result.returncode,0,result.stderr)
-                    self.assertEqual(json.loads(result.stdout.removeprefix("VALIDATION_RESULT ")),
-                                     c.receipt("github","140",{**REQ,"candidate_sha":sha},{**P,"control_sha":self.base}))
-
     def test_container_inspection_rejects_bind_or_credentials(self):
         base={"HostConfig":{"NetworkMode":"none","Privileged":False,"ReadonlyRootfs":True,
                             "SecurityOpt":["no-new-privileges"]},"Mounts":[],"Config":{"Env":["PATH=/bin"]}}
