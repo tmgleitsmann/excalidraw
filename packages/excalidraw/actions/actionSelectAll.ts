@@ -1,14 +1,15 @@
-import { getNonDeletedElements } from "@excalidraw/element";
-import { LinearElementEditor } from "@excalidraw/element";
-import { isLinearElement, isTextElement } from "@excalidraw/element";
+import { getNonDeletedElements, isTextElement } from "@excalidraw/element";
 
-import { arrayToMap, KEYS } from "@excalidraw/common";
+import { KEYS } from "@excalidraw/common";
 
 import { CaptureUpdateAction } from "@excalidraw/history";
 
 import type { ExcalidrawElement } from "@excalidraw/element/types";
 
-import { selectGroupsForSelectedElements } from "../components/App.selection";
+import {
+  selectGroupsForSelectedElements,
+  withLinearElementEditor,
+} from "../components/App.selection";
 
 import { selectAllIcon } from "../components/icons";
 
@@ -26,34 +27,23 @@ export const actionSelectAll = register({
     }
 
     const nonDeletedElements = getNonDeletedElements(elements);
-    const selectedElements = nonDeletedElements.filter(
-      (element) =>
-        !(isTextElement(element) && element.containerId) && !element.locked,
-    );
-    const selectedElementIds = selectedElements.reduce(
-      (map: Record<ExcalidrawElement["id"], true>, element) => {
-        map[element.id] = true;
-        return map;
-      },
-      {},
+    const selectedElementIds: Record<ExcalidrawElement["id"], true> = {};
+    for (const element of nonDeletedElements) {
+      if (!element.locked && !(isTextElement(element) && element.containerId)) {
+        selectedElementIds[element.id] = true;
+      }
+    }
+    const selection = selectGroupsForSelectedElements(
+      { editingGroupId: null, selectedElementIds },
+      nonDeletedElements,
+      appState,
+      app,
     );
 
     return {
       appState: {
         ...appState,
-        ...selectGroupsForSelectedElements(
-          {
-            editingGroupId: null,
-            selectedElementIds,
-          },
-          nonDeletedElements,
-          appState,
-          app,
-        ),
-        selectedLinearElement:
-          selectedElements.length === 1 && isLinearElement(selectedElements[0])
-            ? new LinearElementEditor(selectedElements[0], arrayToMap(elements))
-            : null,
+        ...withLinearElementEditor(selection, nonDeletedElements, appState),
       },
       captureUpdate: CaptureUpdateAction.IMMEDIATELY,
     };
