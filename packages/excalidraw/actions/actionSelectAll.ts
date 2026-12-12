@@ -6,11 +6,7 @@ import { arrayToMap, KEYS } from "@excalidraw/common";
 
 import { CaptureUpdateAction } from "@excalidraw/history";
 
-import type {
-  ExcalidrawElement,
-  ExcalidrawLinearElement,
-  NonDeleted,
-} from "@excalidraw/element/types";
+import type { ExcalidrawElement } from "@excalidraw/element/types";
 
 import { selectGroupsForSelectedElements } from "../components/App.selection";
 
@@ -29,17 +25,18 @@ export const actionSelectAll = register({
       return false;
     }
 
-    const selectedElementIds = elements
-      .filter(
-        (element) =>
-          !element.isDeleted &&
-          !(isTextElement(element) && element.containerId) &&
-          !element.locked,
-      )
-      .reduce((map: Record<ExcalidrawElement["id"], true>, element) => {
+    const nonDeletedElements = getNonDeletedElements(elements);
+    const selectedElements = nonDeletedElements.filter(
+      (element) =>
+        !(isTextElement(element) && element.containerId) && !element.locked,
+    );
+    const selectedElementIds = selectedElements.reduce(
+      (map: Record<ExcalidrawElement["id"], true>, element) => {
         map[element.id] = true;
         return map;
-      }, {});
+      },
+      {},
+    );
 
     return {
       appState: {
@@ -49,18 +46,13 @@ export const actionSelectAll = register({
             editingGroupId: null,
             selectedElementIds,
           },
-          getNonDeletedElements(elements),
+          nonDeletedElements,
           appState,
           app,
         ),
         selectedLinearElement:
-          // single linear element selected
-          Object.keys(selectedElementIds).length === 1 &&
-          isLinearElement(elements[0])
-            ? new LinearElementEditor(
-                elements[0] as NonDeleted<ExcalidrawLinearElement>,
-                arrayToMap(elements),
-              )
+          selectedElements.length === 1 && isLinearElement(selectedElements[0])
+            ? new LinearElementEditor(selectedElements[0], arrayToMap(elements))
             : null,
       },
       captureUpdate: CaptureUpdateAction.IMMEDIATELY,
