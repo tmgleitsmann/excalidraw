@@ -3,6 +3,9 @@ name: Excalidraw PR checks
 on:
   pull_request:
     branches: [master]
+  push:
+    branches: [ci/fresh-pr-checks]
+    paths: [.github/workflows/pr-checks.yml]
 
 permissions:
   contents: read
