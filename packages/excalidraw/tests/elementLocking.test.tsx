@@ -115,6 +115,105 @@ describe("element locking", () => {
     expect(API.getSelectedElements().length).toBe(1);
   });
 
+  it.each([
+    { selection: "Select All", rectangle: "first" },
+    { selection: "Select All", rectangle: "last" },
+    { selection: "Select All", rectangle: "none" },
+    { selection: "click", rectangle: "first" },
+  ])(
+    "bends the selected line at its midpoint ($selection, locked rectangle: $rectangle)",
+    ({ selection, rectangle }) => {
+      const drawLockedRectangle = () => {
+        const rect = UI.createElement("rectangle", {
+          x: 300,
+          y: 200,
+          size: 50,
+        });
+        Keyboard.withModifierKeys({ ctrl: true, shift: true }, () => {
+          Keyboard.keyPress(KEYS.L);
+        });
+        return rect;
+      };
+
+      let rect = rectangle === "first" ? drawLockedRectangle() : null;
+      const line = UI.createElement("line", {
+        x: 100,
+        y: 100,
+        width: 100,
+        height: 0,
+      });
+      if (rectangle === "last") {
+        rect = drawLockedRectangle();
+      }
+
+      mouse.clickAt(400, 400);
+      expect(API.getSelectedElements()).toHaveLength(0);
+      if (selection === "click") {
+        mouse.clickAt(125, 100);
+      } else {
+        Keyboard.withModifierKeys({ ctrl: true }, () => {
+          Keyboard.keyPress(KEYS.A);
+        });
+      }
+      expect(API.getSelectedElement().id).toBe(line.id);
+
+      mouse.downAt(150, 100);
+      mouse.moveTo(150, 150);
+      mouse.upAt();
+
+      expect(line.points.map(([x, y]) => [line.x + x, line.y + y])).toEqual([
+        [100, 100],
+        [150, 150],
+        [200, 100],
+      ]);
+      if (rect) {
+        expect(rect.get()).toMatchObject({ x: 300, y: 200, locked: true });
+      }
+    },
+  );
+
+  it("drags the whole selected group from a line midpoint when its rectangle is locked", () => {
+    const rect = UI.createElement("rectangle", { x: 300, y: 200, size: 50 });
+    const line = UI.createElement("line", {
+      x: 100,
+      y: 100,
+      width: 100,
+      height: 0,
+    });
+    Keyboard.withModifierKeys({ ctrl: true }, () => {
+      Keyboard.keyPress(KEYS.A);
+      Keyboard.keyPress(KEYS.G);
+    });
+    mouse.clickAt(400, 400);
+    Keyboard.withModifierKeys({ ctrl: true }, () => {
+      mouse.clickAt(300, 225);
+    });
+    expect(API.getSelectedElement().id).toBe(rect.id);
+    Keyboard.withModifierKeys({ ctrl: true, shift: true }, () => {
+      Keyboard.keyPress(KEYS.L);
+    });
+    Keyboard.keyPress(KEYS.ESCAPE);
+    mouse.clickAt(400, 400);
+    Keyboard.withModifierKeys({ ctrl: true }, () => {
+      Keyboard.keyPress(KEYS.A);
+    });
+    expect(h.state.selectedElementIds).toEqual({
+      [rect.id]: true,
+      [line.id]: true,
+    });
+    expect(h.state.selectedGroupIds).toEqual({ [rect.groupIds[0]]: true });
+
+    mouse.downAt(150, 100);
+    mouse.moveTo(150, 150);
+    mouse.upAt();
+
+    expect(line.points.map(([x, y]) => [line.x + x, line.y + y])).toEqual([
+      [100, 150],
+      [200, 150],
+    ]);
+    expect(rect.get()).toMatchObject({ x: 300, y: 250, locked: true });
+  });
+
   it("clicking on a locked element should not select the unlocked element beneath it", () => {
     const rectangle = API.createElement({
       type: "rectangle",

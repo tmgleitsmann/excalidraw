@@ -211,7 +211,7 @@ const getLinearElementEditor = (
  * The selection state with the line editor of what it selects: of a lone
  * selected line or arrow, once groups are expanded.
  */
-const withLinearElementEditor = <
+export const withLinearElementEditor = <
   T extends Pick<AppState, "selectedElementIds">,
 >(
   selectionState: T,
