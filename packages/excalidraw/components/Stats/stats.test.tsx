@@ -221,6 +221,25 @@ describe("stats for a generic element", () => {
     testInputProperty(rectangle, "angle", "A", 0, 45);
   });
 
+  it.each([
+    { inputValue: "", expectedY: 300 },
+    { inputValue: "  ", expectedY: 300 },
+    { inputValue: "0", expectedY: 0 },
+  ])("commits Y=$inputValue with Enter", ({ inputValue, expectedY }) => {
+    const ellipse = API.createElement({ type: "ellipse", y: 300 });
+    API.setElements([ellipse]);
+    API.setSelectedElements([ellipse]);
+    const input = UI.queryStatsProperty("Y")!.querySelector("input")!;
+    expect(input.value).toBe("300");
+
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: inputValue } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(ellipse.y).toBe(expectedY);
+    expect(input.value).toBe(String(expectedY));
+  });
+
   it("should keep only two decimal places", () => {
     const rectangle = h.elements[0];
     const rectangleId = rectangle.id;
