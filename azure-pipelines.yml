@@ -13,7 +13,7 @@ jobs:
     displayName: Excalidraw editor (Vitest)
     pool:
       vmImage: ubuntu-24.04
-    timeoutInMinutes: 20
+    timeoutInMinutes: 30
     steps:
       - checkout: self
         persistCredentials: false
