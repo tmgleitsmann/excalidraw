@@ -131,7 +131,7 @@ const StatsDragInput = <
     // Number.isFinite also rejects "Infinity"/"1e999", which `isNaN` lets
     // through — non-finite values corrupt element geometry (NaN/Infinity
     // don't survive the JSON round-trip on save)
-    if (!Number.isFinite(parsed)) {
+    if (updatedValue.trim() === "" || !Number.isFinite(parsed)) {
       setInputValue(value.toString());
       return;
     }
@@ -392,9 +392,7 @@ const StatsDragInput = <
           stateRef.current.originalAppState = cloneJSON(appState);
         }}
         onBlur={(event) => {
-          if (!inputValue) {
-            setInputValue(value.toString());
-          } else if (editable) {
+          if (editable) {
             handleInputValue(
               event.target.value,
               stateRef.current.originalElements,
