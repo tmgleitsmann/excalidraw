@@ -1,0 +1,52 @@
+trigger:
+  branches:
+    include:
+      - master
+
+pr:
+  branches:
+    include:
+      - master
+
+jobs:
+  - job: editor
+    displayName: Excalidraw editor (Vitest)
+    pool:
+      vmImage: ubuntu-24.04
+    timeoutInMinutes: 20
+    steps:
+      - checkout: self
+        persistCredentials: false
+      - task: NodeTool@0
+        displayName: Set up Node.js
+        inputs:
+          versionSpec: 22.23.5
+      - script: |
+          corepack enable
+          corepack prepare pnpm@11.28.12 --activate
+        displayName: Set up pnpm
+      - script: pnpm install --frozen-lockfile --ignore-scripts
+        displayName: Install locked dependencies
+      - script: pnpm test:app --watch=false
+        displayName: Run editor tests
+
+  - job: typecheck
+    displayName: Excalidraw TypeScript
+    pool:
+      vmImage: ubuntu-24.04
+    timeoutInMinutes: 10
+    steps:
+      - checkout: self
+        persistCredentials: false
+      - task: NodeTool@0
+        displayName: Set up Node.js
+        inputs:
+          versionSpec: 22.23.5
+      - script: |
+          corepack enable
+          corepack prepare pnpm@11.28.12 --activate
+        displayName: Set up pnpm
+      - script: pnpm install --frozen-lockfile --ignore-scripts
+        displayName: Install locked dependencies
+      - script: pnpm test:typecheck
+        displayName: Check TypeScript
